@@ -1,0 +1,85 @@
+name: تفريغ
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'   # كل 5 دقائق
+  workflow_dispatch:
+
+# لا تعمل دورتان معًا أبدًا
+concurrency:
+  group: tafreegh
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # لحفظ ملف الحالة الصغير في فرع state فقط
+
+jobs:
+  # فحص خفيف ورخيص: هل وصلت رسائل جديدة؟ (لا يقرأ محتواها ولا يؤكد استلامها)
+  check:
+    runs-on: ubuntu-slim
+    timeout-minutes: 3
+    outputs:
+      pending: ${{ steps.peek.outputs.pending }}
+    steps:
+      - id: peek
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: |
+          if [ -z "$BOT_TOKEN" ]; then echo "::error::BOT_TOKEN غير موجود في Secrets"; exit 1; fi
+          if curl -s --max-time 30 "https://api.telegram.org/bot${BOT_TOKEN}/getUpdates?limit=1&timeout=0" | grep -q '"update_id"'; then
+            echo "pending=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "pending=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  run:
+    needs: check
+    if: needs.check.outputs.pending == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+      ADMIN_ID: ${{ secrets.ADMIN_ID }}
+      STATE_PATH: ${{ runner.temp }}/state.json
+      JOBS_PATH: ${{ runner.temp }}/jobs.json
+      GIT_NAME: ${{ github.repository_owner }}
+      GIT_EMAIL: ${{ github.repository_owner_id }}+${{ github.repository_owner }}@users.noreply.github.com
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: قراءة الحالة
+        run: bash state.sh load
+
+      - name: قراءة الرسائل الجديدة
+        id: poll
+        run: python3 bot.py poll
+
+      - name: حفظ الحالة
+        run: bash state.sh save
+
+      - uses: actions/setup-python@v5
+        if: steps.poll.outputs.has_jobs == 'true'
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: نموذج التفريغ (يُحفظ في الكاش ليسرع التشغيل)
+        if: steps.poll.outputs.has_jobs == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: whisper-large-v3-turbo-v1
+
+      - name: تثبيت faster-whisper
+        if: steps.poll.outputs.has_jobs == 'true'
+        run: pip install -q -r requirements.txt
+
+      - name: التفريغ والإرسال
+        if: steps.poll.outputs.has_jobs == 'true'
+        run: python bot.py transcribe
+
+      - name: حفظ الحالة وتنظيف الجهاز المؤقت
+        if: always()
+        run: |
+          bash state.sh save || true
+          rm -rf "$RUNNER_TEMP"/mufarrigh_* "$JOBS_PATH" "$STATE_PATH"
