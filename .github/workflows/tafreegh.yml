@@ -1,8 +1,6 @@
 name: تفريغ
 
 on:
-  schedule:
-    - cron: '*/5 * * * *'   # كل 5 دقائق
   workflow_dispatch:
 
 # لا تعمل دورتان معًا أبدًا
